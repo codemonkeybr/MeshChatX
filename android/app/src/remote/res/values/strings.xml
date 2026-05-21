@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MeshChatX Remote</string>
+    <string name="server_config_title">Connect to Server</string>
+    <string name="server_config_url_hint">Server URL (e.g. https://192.168.1.50:8000)</string>
+    <string name="server_config_test">Test Connection</string>
+    <string name="server_config_save">Connect</string>
+    <string name="server_config_testing">Testing connection…</string>
+    <string name="server_config_success">Connection successful!</string>
+    <string name="server_config_failed">Could not connect to server</string>
+    <string name="server_config_invalid_url">Please enter a valid URL</string>
+    <string name="notification_background_text">Connected to remote MeshChatX server. Tap to return.</string>
+</resources>

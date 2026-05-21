@@ -44,8 +44,6 @@ import androidx.core.view.WindowCompat;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AppCompatActivity;
-import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -64,8 +62,8 @@ public class MainActivity extends AppCompatActivity {
     private ImageView loadingLogo;
     private TextView loadingText;
     private TextView errorText;
-    private static final String SERVER_URL = "https://127.0.0.1:8000";
-    private static final int SERVER_PORT = 8000;
+    private final ServerConnectionStrategy strategy = StrategyProvider.get();
+    private String serverUrl;
     private static final int RUNTIME_PERMISSIONS_REQUEST_CODE = 1001;
     private static final int WEB_MEDIA_PERMISSION_REQUEST_CODE = 1003;
     private static final int RNODE_BLUETOOTH_PERMISSION_REQUEST_CODE = 1004;
@@ -75,8 +73,6 @@ public class MainActivity extends AppCompatActivity {
     private static final int MAX_CONNECTION_ATTEMPTS = 120;
     private static final long CONNECTION_RETRY_INITIAL_DELAY_MS = 500;
     private static final long CONNECTION_RETRY_MAX_DELAY_MS = 5000;
-    private static final int MESHCHAT_SERVER_START_MAX_ATTEMPTS = 4;
-    private static final long MESHCHAT_SERVER_RETRY_DELAY_MS = 2000L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private PermissionRequest pendingWebPermissionRequest = null;
     @Nullable
@@ -87,7 +83,6 @@ public class MainActivity extends AppCompatActivity {
     private boolean startupRequestHadLoadError = false;
     private boolean startupPageLoaded = false;
     private boolean backendFailed = false;
-    private int meshchatServerStartAttempts = 0;
     private int connectionAttempts = 0;
     private String pendingIntentUri = null;
     @Nullable
@@ -103,7 +98,7 @@ public class MainActivity extends AppCompatActivity {
         "Establishing secure local connection...",
         "Finalizing startup..."
     };
-    private static boolean isAllowedWebViewNavigationUri(Uri uri) {
+    private boolean isAllowedWebViewNavigationUri(Uri uri) {
         if (uri == null) {
             return false;
         }
@@ -127,7 +122,17 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         String h = host.toLowerCase();
-        return "127.0.0.1".equals(h) || "localhost".equals(h) || "[::1]".equals(h) || "::1".equals(h);
+        if ("127.0.0.1".equals(h) || "localhost".equals(h) || "[::1]".equals(h) || "::1".equals(h)) {
+            return true;
+        }
+        if (serverUrl != null) {
+            Uri remoteUri = Uri.parse(serverUrl);
+            String remoteHost = remoteUri.getHost();
+            if (remoteHost != null && h.equals(remoteHost.toLowerCase())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private final ActivityResultLauncher<Intent> filePickerLauncher = registerForActivityResult(
@@ -167,11 +172,14 @@ public class MainActivity extends AppCompatActivity {
         loadingText = findViewById(R.id.loadingText);
         errorText = findViewById(R.id.errorText);
         webView.setVisibility(android.view.View.INVISIBLE);
-        showLoading("Starting MeshChatX backend...");
+        showLoading(strategy.requiresLocalBackend() ? "Starting MeshChatX backend..." : "Connecting to MeshChatX server...");
 
-        if (!Python.isStarted()) {
-            Python.start(new AndroidPlatform(this));
+        serverUrl = strategy.getServerUrl(this);
+        strategy.onBeforeWebViewLoad(this);
+        if (serverUrl == null) {
+            return;
         }
+
         requestRuntimePermissionsIfNeeded();
 
         WebSettings webSettings = webView.getSettings();
@@ -268,8 +276,22 @@ public class MainActivity extends AppCompatActivity {
             @SuppressLint("WebViewClientOnReceivedSslError")
             @Override
             public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
-                // Ignore SSL certificate errors for localhost
-                handler.proceed();
+                if (strategy.requiresLocalBackend()) {
+                    handler.proceed();
+                    return;
+                }
+                android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(MainActivity.this);
+                builder.setTitle("Untrusted Certificate");
+                String msg = "The server's SSL certificate is not trusted.";
+                if (error != null && error.getCertificate() != null) {
+                    msg += "\n\nIssued to: " + error.getCertificate().getIssuedTo().getDName();
+                }
+                msg += "\n\nDo you want to continue?";
+                builder.setMessage(msg);
+                builder.setPositiveButton("Continue", (d, w) -> handler.proceed());
+                builder.setNegativeButton("Cancel", (d, w) -> handler.cancel());
+                builder.setOnCancelListener(d -> handler.cancel());
+                builder.show();
             }
         });
         webView.addJavascriptInterface(new MeshChatXAndroidBridge(this), "MeshChatXAndroid");
@@ -434,19 +456,24 @@ public class MainActivity extends AppCompatActivity {
             }
         );
 
-        startMeshChatServer();
-        scheduleConnectionRetry("Connecting to local server...");
+        if (strategy.requiresLocalBackend()) {
+            startMeshChatServer();
+        }
+        scheduleConnectionRetry(strategy.requiresLocalBackend()
+            ? "Connecting to local server..." : "Connecting to remote server...");
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        stopService(new Intent(this, MeshChatForegroundService.class));
+        if (strategy.requiresLocalBackend()) {
+            stopService(new Intent(this, MeshChatForegroundService.class));
+        }
     }
 
     @Override
     protected void onStop() {
-        if (!isFinishing() && !backendFailed) {
+        if (strategy.requiresLocalBackend() && !isFinishing() && !backendFailed) {
             ContextCompat.startForegroundService(this, new Intent(this, MeshChatForegroundService.class));
         }
         super.onStop();
@@ -612,39 +639,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startMeshChatServer() {
-        new Thread(() -> {
-            try {
-                Python py = Python.getInstance();
-                String appFilesDir = getFilesDir().getAbsolutePath();
-                py.getModule("meshchat_wrapper").callAttr("start_server", SERVER_PORT, appFilesDir);
-            } catch (Exception e) {
-                final String stack = toStackTrace(e);
-                runOnUiThread(() -> {
-                    if (startupPageLoaded) {
-                        return;
-                    }
-                    meshchatServerStartAttempts += 1;
-                    if (meshchatServerStartAttempts < MESHCHAT_SERVER_START_MAX_ATTEMPTS) {
-                        backendFailed = false;
-                        showLoading(
-                            "MeshChatX backend error, retrying ("
-                                + meshchatServerStartAttempts
-                                + "/"
-                                + MESHCHAT_SERVER_START_MAX_ATTEMPTS
-                                + ")..."
-                        );
-                        mainHandler.postDelayed(() -> startMeshChatServer(), MESHCHAT_SERVER_RETRY_DELAY_MS);
-                    } else {
-                        backendFailed = true;
-                        showStartupError("MeshChatX backend failed:\n" + stack);
-                    }
-                });
-            }
-        }).start();
+        strategy.startBackend(this);
+    }
+
+    void onBackendFailed(String message) {
+        backendFailed = true;
+        showStartupError(message);
     }
 
     private boolean isStartupRequest(String url) {
-        return url != null && url.startsWith(SERVER_URL);
+        return url != null && serverUrl != null && url.startsWith(serverUrl);
     }
 
     private void handleIncomingIntent(Intent intent) {
@@ -745,7 +749,7 @@ public class MainActivity extends AppCompatActivity {
                 showStartupError("Failed to connect to local MeshChatX server after waiting for startup.");
                 return;
             }
-            webView.loadUrl(SERVER_URL);
+            webView.loadUrl(serverUrl);
             scheduleConnectionRetry("Retrying connection...");
         }, retryDelayMs);
     }
@@ -784,13 +788,26 @@ public class MainActivity extends AppCompatActivity {
             progressBar.setVisibility(android.view.View.GONE);
             loadingText.setVisibility(android.view.View.GONE);
             if (errorText != null) {
-                errorText.setText(message);
+                if (!strategy.requiresLocalBackend()) {
+                    errorText.setText(message + "\n\nTap here to change server.");
+                    errorText.setOnClickListener(v -> {
+                        try {
+                            Intent configIntent = new Intent(MainActivity.this,
+                                Class.forName("com.meshchatx.ServerConfigActivity"));
+                            startActivity(configIntent);
+                            finish();
+                        } catch (ClassNotFoundException ignored) {
+                        }
+                    });
+                } else {
+                    errorText.setText(message);
+                }
                 errorText.setVisibility(android.view.View.VISIBLE);
             }
         });
     }
 
-    private void showLoading(String message) {
+    void showLoading(String message) {
         runOnUiThread(() -> {
             if (startupPageLoaded) {
                 return;
@@ -842,7 +859,9 @@ public class MainActivity extends AppCompatActivity {
             attachmentPcmRecorder.cancel();
             attachmentPcmRecorder = null;
         }
-        stopService(new Intent(this, MeshChatForegroundService.class));
+        if (strategy.requiresLocalBackend()) {
+            stopService(new Intent(this, MeshChatForegroundService.class));
+        }
         super.onDestroy();
         mainHandler.removeCallbacksAndMessages(null);
         if (pendingWebPermissionRequest != null) {
