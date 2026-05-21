@@ -7,5 +7,8 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="meshchatx_blue">#FF2563EB</color>
+    <color name="meshchatx_blue_dark">#FF1D4ED8</color>
+    <color name="meshchatx_blue_light">#FF60A5FA</color>
 </resources>
 
