@@ -101,7 +101,7 @@ public class ServerConfigActivity extends AppCompatActivity {
                 conn.setReadTimeout(5000);
                 conn.setRequestMethod("GET");
                 int code = conn.getResponseCode();
-                success = code >= 200 && code < 400;
+                success = code >= 200 && code < 500;
                 conn.disconnect();
             } catch (Exception ignored) {
             }
