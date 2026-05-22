@@ -83,6 +83,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean startupRequestHadLoadError = false;
     private boolean startupPageLoaded = false;
     private boolean backendFailed = false;
+    private boolean sslCertAccepted = false;
+    private boolean sslDialogShowing = false;
     private int connectionAttempts = 0;
     private String pendingIntentUri = null;
     @Nullable
@@ -276,10 +278,11 @@ public class MainActivity extends AppCompatActivity {
             @SuppressLint("WebViewClientOnReceivedSslError")
             @Override
             public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
-                if (strategy.requiresLocalBackend()) {
+                if (strategy.requiresLocalBackend() || sslCertAccepted || sslDialogShowing) {
                     handler.proceed();
                     return;
                 }
+                sslDialogShowing = true;
                 android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(MainActivity.this);
                 builder.setTitle("Untrusted Certificate");
                 String msg = "The server's SSL certificate is not trusted.";
@@ -288,9 +291,19 @@ public class MainActivity extends AppCompatActivity {
                 }
                 msg += "\n\nDo you want to continue?";
                 builder.setMessage(msg);
-                builder.setPositiveButton("Continue", (d, w) -> handler.proceed());
-                builder.setNegativeButton("Cancel", (d, w) -> handler.cancel());
-                builder.setOnCancelListener(d -> handler.cancel());
+                builder.setPositiveButton("Continue", (d, w) -> {
+                    sslCertAccepted = true;
+                    sslDialogShowing = false;
+                    handler.proceed();
+                });
+                builder.setNegativeButton("Cancel", (d, w) -> {
+                    sslDialogShowing = false;
+                    handler.cancel();
+                });
+                builder.setOnCancelListener(d -> {
+                    sslDialogShowing = false;
+                    handler.cancel();
+                });
                 builder.show();
             }
         });
